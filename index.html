@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Sri Lanka Bus Simulator</title>
+<meta name="claude:search" content="A 3D bus driving game set on a Sri Lankan road from Colombo to Kandy. Drive a CTB or private bus, pick up passengers at stops and avoid traffic, with touch or keyboard controls. A bus simulator for low-end phones.">
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#14110b">
+<style>
+*{margin:0;padding:0;box-sizing:border-box;-webkit-user-select:none;user-select:none}
+html,body{height:100%;overflow:hidden;background:#14110b;color:#fff;font:bold 14px system-ui,sans-serif;touch-action:none}
+canvas{position:fixed;inset:0;width:100%!important;height:100%!important}
+button{font:inherit;color:#fff;background:#000a;border:2px solid #fff6;border-radius:10px;padding:8px 12px;touch-action:none}
+button.on{background:#ffc21a;color:#000}
+#board{position:fixed;top:calc(6px + env(safe-area-inset-top,0px));left:8px;background:#000c;color:#ffc21a;padding:6px 10px;border-radius:6px;line-height:1.5}
+#tools{position:fixed;top:calc(6px + env(safe-area-inset-top,0px));right:8px;display:flex;gap:6px}
+#msg{position:fixed;top:28%;width:100%;text-align:center;font-size:18px;text-shadow:0 2px 4px #000;pointer-events:none}
+#wheel{position:fixed;left:16px;bottom:calc(14px + env(safe-area-inset-bottom,0px));width:128px;height:128px;border-radius:50%;border:14px solid #222;box-shadow:0 0 0 2px #fff8;background:linear-gradient(#222,#222) center/100% 12px no-repeat}
+#wheel::after{content:"";position:absolute;left:44px;top:-12px;width:12px;height:18px;background:#ffc21a}
+#pedals{position:fixed;right:10px;bottom:calc(14px + env(safe-area-inset-bottom,0px));display:flex;gap:8px;align-items:flex-end}
+#pedals button{width:68px;height:90px}#gas{height:124px!important}
+#menu{position:fixed;inset:0;background:#14110be8;display:flex;flex-direction:column;gap:14px;align-items:center;justify-content:center;text-align:center;padding:16px}
+#menu h1{color:#ffc21a;font-size:26px}#menu button{min-width:240px;padding:14px}
+</style>
+</head>
+<body>
+<div id="board"></div>
+<div id="tools"><button id="cam">Camera</button><button id="low" class="on">Low</button><button id="snd" class="on">Sound</button></div>
+<div id="msg"></div>
+<div id="wheel"></div>
+<div id="pedals"><button id="horn">Horn</button><button id="gear">D</button><button id="brake">Brake</button><button id="gas">Gas</button></div>
+<div id="menu">
+<h1>Colombo → Kandy</h1>
+<p>Keep left. Stop beside each bus halt to pick up passengers.</p>
+<button data-bus="ctb" style="background:#b3131b">Drive a CTB bus</button>
+<button data-bus="pvt" style="background:#1456a8">Drive a private bus</button>
+<p>Turn your phone sideways. Keyboard: arrows, H, C</p>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+if(!window.THREE)$('menu').innerHTML='<p>The 3D engine did not load. Connect to the internet once, then reopen.</p>';
+const R=new THREE.WebGLRenderer({powerPreference:'low-power'});
+document.body.prepend(R.domElement);
+const S=new THREE.Scene();S.background=new THREE.Color(0x8fd0f0);S.fog=new THREE.Fog(0x8fd0f0,60,150);
+const C=new THREE.PerspectiveCamera(65,1,.2,250);
+S.add(new THREE.HemisphereLight(0xffffff,0x557744,1));
+const NAMES=['Pettah','Kelaniya','Kadawatha','Nittambuwa','Warakapola','Kegalle','Peradeniya','Kandy'],GAP=300,END=GAP*7;
+const cx=d=>Math.sin(d/110)*14+Math.sin(d/47)*3;
+const M={},mat=c=>M[c]||(M[c]=new THREE.MeshLambertMaterial({color:c}));
+const BG=new THREE.BoxGeometry(1,1,1);
+function box(p,w,h,l,c,x,y,z){const m=new THREE.Mesh(BG,mat(c));m.scale.set(w,h,l);m.position.set(x,y,z);p.add(m);return m}
+function ribbon(off,w,c,y){const v=[],ix=[];let n=0;for(let d=-100;d<END+200;d+=5,n++){v.push(cx(d)+off-w/2,y,-d,cx(d)+off+w/2,y,-d);if(n){const a=n*2;ix.push(a-2,a-1,a,a-1,a+1,a)}}
+const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(v,3));g.setIndex(ix);g.computeVertexNormals();const m=new THREE.Mesh(g,mat(c));m.frustumCulled=false;S.add(m)}
+ribbon(0,90,0x4f9a3a,-.05);ribbon(0,10,0x45464a,0);ribbon(0,.18,0xffffff,.02);ribbon(-4.7,.15,0xffd21a,.02);ribbon(4.7,.15,0xffd21a,.02);
+
+// scenery: four instanced meshes, recycled around the bus
+const N=70,inst=(g,c)=>{const m=new THREE.InstancedMesh(g,mat(c),N);m.frustumCulled=false;S.add(m);return m};
+const trunk=inst(new THREE.CylinderGeometry(.18,.3,6,5),0x8a6b45),leaf=inst(new THREE.ConeGeometry(2.6,1.4,6),0x1f7a34),
+house=inst(new THREE.BoxGeometry(4,3,5),0xf1e3c2),roof=inst(new THREE.ConeGeometry(3.8,1.8,4),0xb5482a);
+const o=new THREE.Object3D();let lastSlot=1e9,low=true;
+function put(m,i,x,y,z,ry){o.position.set(x,y,z);o.rotation.y=ry||0;o.updateMatrix();m.setMatrixAt(i,o.matrix);m.instanceMatrix.needsUpdate=true}
+function scenery(d){const s=Math.floor(d/8);if(s===lastSlot)return;lastSlot=s;const n=low?36:N;
+for(const m of[trunk,leaf,house,roof])m.count=n;
+for(let k=0;k<n;k++){const j=s-4+k,i=((j%n)+n)%n,z=j*8*(low?1:.6)+(low?0:s*3.2),side=j%2?1:-1,h=Math.abs(Math.sin(j*91.7));
+const dz=low?j*8:z,x=cx(dz)+side*(9+h*14);put(trunk,i,x,3,-dz);put(leaf,i,x,6.2,-dz,h*6);
+const hz=dz+4,hx=cx(hz)-side*(11+h*9);put(house,i,hx,1.5,-hz);put(roof,i,hx,3.9,-hz,Math.PI/4)}}
+
+// bus stops and passengers
+function person(c){const g=new THREE.Group();box(g,.5,.9,.3,c,0,.9,0);box(g,.35,.35,.3,0x8d5a3b,0,1.55,0);box(g,.4,.45,.25,0x222222,0,.22,0);return g}
+const stops=NAMES.map((name,i)=>{const d=i*GAP+30,g=new THREE.Group();g.position.set(cx(d)-7,0,-d);
+box(g,2,.15,6,0xd23b2a,-.6,3,0);box(g,.15,3,.15,0xdddddd,-1.3,1.5,-2.7);box(g,.15,3,.15,0xdddddd,-1.3,1.5,2.7);box(g,.1,.9,1.4,0xffd21a,1,2.6,4);
+const people=[];if(i<7)for(let p=0;p<3+i%4;p++){const q=person([0xe04070,0x2a6fd0,0xf0f0f0,0x7a3fb0][(p+i)%4]);q.position.set(0,0,p*.8-2);g.add(q);people.push(q)}
+S.add(g);return{name,d,g,people,all:people.slice(),done:false}});
+
+// bus and cockpit
+const bus=new THREE.Group(),body=new THREE.Group(),cab=new THREE.Group();bus.add(body,cab);S.add(bus);
+function buildBus(t){body.clear();const main=t==='ctb'?0xb3131b:0xf2f2f2,trim=t==='ctb'?0xf1e3c2:0x1456a8;
+box(body,2.5,1.2,9,main,0,1.2,0);box(body,2.4,1,8.8,0x203040,0,2.3,0);box(body,2.5,.35,9,main,0,2.95,0);box(body,2.54,.25,9.02,trim,0,1.55,0);
+if(t==='pvt')box(body,2.55,.2,9.03,0xff7a00,0,1.15,0);
+for(let z=-3;z<=3;z+=2)box(body,2.52,1,.15,main,0,2.3,z);
+box(body,1.6,.3,.1,0xffc21a,0,2.95,-4.52);
+for(const x of[-1.15,1.15])for(const z of[-3,3])box(body,.4,1,1,0x111111,x,.5,z)}
+box(cab,2.5,.5,.6,0x222222,0,1.55,-4.2);box(cab,.12,1.6,.12,0x333333,-1.2,2.5,-4.4);box(cab,.12,1.6,.12,0x333333,1.2,2.5,-4.4);box(cab,2.5,.2,.4,0x333333,0,3.3,-4.3);
+const sw=new THREE.Mesh(new THREE.TorusGeometry(.35,.05,6,16),mat(0x111111));sw.position.set(.65,1.8,-3.85);sw.rotation.x=-.5;cab.add(sw);cab.visible=false;
+
+// traffic: left lane goes our way, right lane comes at us
+const cars=[];for(let i=0;i<9;i++){const g=new THREE.Group(),t=i%3,dir=i%2?-1:1,c=[0x2e9e4f,0xd8d8d8,0xe08a20,0xd02a2a,0x3355cc][i%5],len=[2.6,4,6.5][t];
+if(t===0){box(g,1.4,1,2.4,c,0,.9,0);box(g,1.45,.15,2.2,0x222222,0,1.9,0);box(g,1.3,.8,.1,c,0,1.4,.9)}
+else if(t===1){box(g,1.8,.8,4,c,0,.8,0);box(g,1.7,.7,2,0x334455,0,1.5,0)}
+else{box(g,2.4,2.2,4.5,c,0,1.7,1);box(g,2.3,1.9,1.7,0x2255aa,0,1.3,-2.3)}
+for(const z of[-len/3,len/3])box(g,t?2:1.6,.6,.6,0x111111,0,.3,z);
+g.rotation.y=dir<0?Math.PI:0;S.add(g);cars.push({g,dir,len,d:0,v:0})}
+function spawn(c,d){c.d=d;c.v=c.dir>0?4+Math.random()*5:8+Math.random()*6}
+
+// sound (synthesised, no files)
+let A,eng,eg,hg,sound=true;
+function audio(){if(A){A.resume();return}const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;A=new AC();
+const f=A.createBiquadFilter();f.type='lowpass';f.frequency.value=320;eg=A.createGain();eg.gain.value=0;eng=A.createOscillator();eng.type='sawtooth';eng.connect(f).connect(eg).connect(A.destination);eng.start();
+hg=A.createGain();hg.gain.value=0;hg.connect(A.destination);for(const q of[370,466]){const h=A.createOscillator();h.type='square';h.frequency.value=q;h.connect(hg);h.start()}}
+
+// state and input
+let x,d,a,v,rev,on=false,pax,money,next,wait=0,hit=0,fps1=false,steer=0,say='',sayT=0;
+const key={},note=(t,s=2.5)=>{say=t;sayT=s};
+function reset(){x=cx(0)-2.4;d=10;a=Math.atan(cx(11)-cx(10));v=0;rev=false;pax=0;money=0;next=0;$('gear').textContent='D';
+stops.forEach(s=>{s.done=false;s.people.length=0;for(const p of s.all){p.visible=true;s.people.push(p)}});
+cars.forEach((c,i)=>spawn(c,50+i*28))}
+function hold(id,k){const e=$(id),set=on=>{key[k]=on;e.classList.toggle('on',on)};
+e.onpointerdown=ev=>{e.setPointerCapture(ev.pointerId);audio();set(true)};e.onpointerup=e.onpointercancel=e.onlostpointercapture=()=>set(false)}
+hold('gas','up');hold('brake','down');hold('horn','h');
+const wh=$('wheel');let sx=null;
+wh.onpointerdown=e=>{wh.setPointerCapture(e.pointerId);sx=e.clientX;audio()};
+wh.onpointermove=e=>{if(sx!==null)steer=Math.max(-1,Math.min(1,(e.clientX-sx)/60))};
+wh.onpointerup=wh.onpointercancel=()=>{sx=null;steer=0};
+const keys={ArrowUp:'up',ArrowDown:'down',ArrowLeft:'l',ArrowRight:'r',h:'h'};
+onkeydown=e=>{if(keys[e.key]){key[keys[e.key]]=true;e.preventDefault();audio()}if(e.key==='c')$('cam').onclick()};
+onkeyup=e=>{if(keys[e.key])key[keys[e.key]]=false};
+$('cam').onclick=()=>{fps1=!fps1;body.visible=!fps1;cab.visible=fps1};
+$('snd').onclick=()=>{sound=!sound;$('snd').classList.toggle('on',sound);audio()};
+$('gear').onclick=()=>{if(Math.abs(v)>.5)return note('Stop before changing D or R');rev=!rev;$('gear').textContent=rev?'R':'D'};
+function size(){R.setPixelRatio(low?.65:Math.min(devicePixelRatio,1.5));R.setSize(innerWidth,innerHeight,false);C.aspect=innerWidth/innerHeight;C.updateProjectionMatrix()}
+$('low').onclick=()=>{low=!low;$('low').classList.toggle('on',low);S.fog.far=low?150:220;lastSlot=1e9;size()};
+onresize=size;size();
+document.querySelectorAll('[data-bus]').forEach(b=>b.onclick=()=>{buildBus(b.dataset.bus);reset();audio();on=true;$('menu').style.display='none';note('Leaving Pettah. Keep left!')});
+
+function update(dt){
+const s=key.l?-1:key.r?1:steer;
+if(key.up)v+=(rev?-2:3-Math.abs(v)*.12)*dt;
+if(key.down)v-=Math.sign(v)*Math.min(Math.abs(v),9*dt);
+v-=v*.08*dt;v=Math.max(-4,Math.min(20,v));
+a+=s*Math.max(-1,Math.min(1,v/7))*.8*dt;a=Math.max(-1.2,Math.min(1.2,a));
+x+=Math.sin(a)*v*dt;d=Math.max(0,d+Math.cos(a)*v*dt);
+const off=x-cx(d);
+if(Math.abs(off)>5.2)v*=1-1.2*dt;
+if(Math.abs(off)>6)x=cx(d)+Math.sign(off)*6;
+hit-=dt;
+for(const c of cars){let cv=c.v;const lane=c.dir>0?-2.4:2.4;
+if(c.dir>0&&d<c.d&&c.d-d<c.len/2+9&&Math.abs(off-lane)<2)cv=c.v+3;
+if(c.dir>0&&d>c.d&&d-c.d<c.len/2+12&&Math.abs(off-lane)<2.2)cv=Math.max(0,Math.min(cv,v-1));
+c.d+=c.dir*cv*dt;
+if(c.d<d-40||c.d>d+230)spawn(c,d+110+Math.random()*110);
+const px=cx(c.d)+lane;c.g.position.set(px,0,-c.d);c.g.rotation.y=(c.dir<0?Math.PI:0)-Math.atan(cx(c.d+1)-cx(c.d));
+if(hit<0&&Math.abs(c.d-d)<(c.len+9)/2&&Math.abs(px-x)<2.1){hit=2;v=-v*.25;money=Math.max(0,money-200);note('Crash! Repair cost Rs 200');spawn(c,d+150)}}
+const st=stops[next];
+if(st){const gap=st.d-d;
+if(Math.abs(gap)<12&&Math.abs(v)<.6&&off<-1.5){wait+=dt;
+if(wait>.6){wait=0;
+if(next===7){money+=pax*50;note('Kandy! You earned Rs '+money+'. Tap Camera to look around, or reload to drive again.',60);pax=0;next++}
+else if(st.people.length){st.people.pop().visible=false;pax++;money+=120;note('Boarding… '+pax+' on board')}
+else{pax-=Math.floor(pax/4);note('Doors closed. Go!');next++}}}
+else if(gap<-20){note('You missed '+st.name);next++}
+else if(Math.abs(gap)<12&&Math.abs(v)<.6)note('Move closer to the left side',.5)}
+if(key.h&&Math.random()<.05)for(const c of cars)if(c.dir>0&&c.d>d&&c.d-d<25)c.v=Math.min(12,c.v+1)}
+
+const cam=new THREE.Vector3(),look=new THREE.Vector3();let last=0,hud=0;
+function frame(t){requestAnimationFrame(frame);const dt=Math.min(.05,(t-last)/1000)||0;last=t;
+if(on&&!document.hidden)update(dt);
+const X=on?x:cx(10)-2.4,D=on?d:10,h=on?a:0,fx=Math.sin(h),fz=-Math.cos(h);
+bus.position.set(X,0,-D);bus.rotation.y=-h;sw.rotation.z=-steer*2;wh.style.transform='rotate('+steer*100+'deg)';
+if(fps1){cam.set(.65,2.55,-3).applyAxisAngle(bus.up,-h).add(bus.position);C.position.copy(cam);look.set(cam.x+fx*10,2.1,cam.z+fz*10)}
+else{C.position.set(X-fx*13,6.5,-D-fz*13);look.set(X+fx*8,1.5,-D+fz*8)}
+C.lookAt(look);scenery(D);
+if(A){const k=Math.abs(v||0),gr=Math.min(4,Math.floor(k/4));eng.frequency.value=38+(k-gr*4)*11+gr*6+(key.up?10:0);
+eg.gain.value=sound&&on&&!document.hidden?.08:0;hg.gain.value=sound&&key.h&&!document.hidden?.07:0}
+if(on&&(hud+=dt)>.15){hud=0;const st=stops[next],k=Math.abs(v);sayT-=.15;
+$('board').innerHTML=(st?st.name+' in '+Math.max(0,Math.round(st.d-d))+' m':'Trip complete')+'<br>'+Math.round(k*3.6)+' km/h, gear '+(rev?'R':1+Math.min(4,Math.floor(k/4)))+'<br>'+pax+' passengers, Rs '+money;
+$('msg').textContent=sayT>0?say:''}
+R.render(S,C)}
+requestAnimationFrame(frame);
+if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
+</script>
+</body>
+</html>
